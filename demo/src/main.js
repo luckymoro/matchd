@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { createWorld, buildScene } from './physics.js';
 import { Ragdoll, PARTS, P } from './ragdoll.js';
-import { Controller } from './controller.js';
+import { Controller, POSES } from './controller.js';
 import { loadMannequin } from './mannequin.js';
+import { createAuto } from './routine.js';
 
 const DT = 1 / 240;
 const MAX_SUBSTEPS = 16;
@@ -121,7 +122,16 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyR') ctrl.respawn();
   if (e.code === 'KeyF') randomShove();
   if (e.code === 'KeyL') { ctrl.setMode('fallen'); }
+  if (e.code === 'KeyG') toggleAuto();
+  const digit = /^Digit(\d)$/.exec(e.code);
+  if (digit) {
+    if (auto.on) toggleAuto(false);
+    const name = POSE_KEYS[+digit[1] - 1];
+    ctrl.input.pose = name && ctrl.input.pose !== name ? name : null;
+  }
+  if (e.code === 'Escape') ctrl.input.pose = null;
 });
+const POSE_KEYS = Object.keys(POSES);
 addEventListener('keyup', (e) => keys.delete(e.code));
 
 const cam = { yaw: Math.PI, pitch: 0.28, dist: 3.6, target: new THREE.Vector3(0, 1.2, 0) };
@@ -180,11 +190,8 @@ const MODE_LABEL = { stand: 'Standing (balance)', walk: 'Walking', crouch: 'Jump
 let acc = 0, last = performance.now(), physMs = 0, effortS = new Array(PARTS.length).fill(0), overMax = 0, hudT = 0;
 const camFwd = new THREE.Vector3();
 
-function frame(now) {
-  const dtFrame = Math.min(0.1, (now - last) / 1000); last = now;
-  acc += dtFrame;
-
-  // Camera-relative movement input.
+// Camera-relative keyboard movement. Moving cancels any held pose.
+function readKeys() {
   camFwd.set(-Math.sin(cam.yaw), 0, -Math.cos(cam.yaw));
   const right = new THREE.Vector3(-camFwd.z, 0, camFwd.x);
   const dir = new THREE.Vector3();
@@ -192,9 +199,24 @@ function frame(now) {
   if (keys.has('KeyS') || keys.has('ArrowDown')) dir.sub(camFwd);
   if (keys.has('KeyD') || keys.has('ArrowRight')) dir.add(right);
   if (keys.has('KeyA') || keys.has('ArrowLeft')) dir.sub(right);
-  if (dir.lengthSq() > 0) dir.normalize();
+  if (dir.lengthSq() > 0) { dir.normalize(); ctrl.input.pose = null; }
   ctrl.input.dir.copy(dir);
   ctrl.input.fast = keys.has('ShiftLeft') || keys.has('ShiftRight');
+}
+
+const auto = createAuto(ctrl, new URLSearchParams(location.search).has('auto'));
+const toggleAuto = (v) => auto.toggle(v);
+
+function frame(now) {
+  const dtFrame = Math.min(0.1, (now - last) / 1000); last = now;
+  tick(dtFrame);
+  requestAnimationFrame(frame);
+}
+
+function tick(dtFrame) {
+  acc += dtFrame;
+  if (ctrl.mode === "fallen" && auto.on) ctrl.input.pose = null;
+  if (auto.on) auto.run(dtFrame); else readKeys();
 
   const t0 = performance.now();
   let n = 0, eff = null;
@@ -251,7 +273,9 @@ function frame(now) {
     hudT = 0;
     for (const j of ragdoll.jointReport()) overMax = Math.max(overMax * 0.995, j.over);
     const v = Math.hypot(ctrl.comVel.x, ctrl.comVel.z);
-    $('mode').textContent = MODE_LABEL[ctrl.mode] || ctrl.mode;
+    const poseLabel = ctrl.mode === 'stand' && ctrl.activePose && ctrl.poseW > 0 ? 'Pose: ' + POSES[ctrl.activePose].label : null;
+    $('mode').textContent = poseLabel || MODE_LABEL[ctrl.mode] || ctrl.mode;
+    $('auto').textContent = auto.on ? 'Auto: ' + auto.label : 'Manual (G = auto)';
     $('speed').textContent = v.toFixed(2) + ' m/s';
     $('vd').textContent = ctrl.vd.toFixed(2) + ' m/s';
     $('comh').textContent = ctrl.com.y.toFixed(2) + ' m';
@@ -266,9 +290,10 @@ function frame(now) {
   }
 
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+const CAPTURE = new URLSearchParams(location.search).has("capture");
+// Capture mode: the recorder advances time explicitly via window.demo.tick(dt).
+if (!CAPTURE) requestAnimationFrame(frame);
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
@@ -276,4 +301,4 @@ addEventListener('resize', () => {
 });
 
 // Hooks for automated checks.
-window.demo = { ctrl, ragdoll, keys, cam };
+window.demo = { ctrl, ragdoll, keys, cam, tick, auto, toggleAuto };

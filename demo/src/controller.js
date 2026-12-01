@@ -20,6 +20,17 @@ const LEG = {
   [-1]: { thigh: P.rThigh, shin: P.rShin, foot: P.rFoot, arm: P.rUpperArm, fore: P.rLowerArm, hand: P.rHand },
 };
 
+// Physical poses: muscle targets only (see poseOpts). arms: side -> [shoulderPitch, shoulderRoll, elbow].
+// Shoulder range is pitch -120..50 deg, roll -10..90 deg; elbow 0..135 deg.
+export const POSES = {
+  wave: { label: 'Wave', arms: { [-1]: (t) => [-1.95, 0.35, 0.75 + 0.45 * Math.sin(t * 4 * Math.PI)] } },
+  armsUp: { label: 'Arms up', arms: { 1: [-2.0, 0.15, 0.1], [-1]: [-2.0, 0.15, 0.1] } },
+  armsOut: { label: 'Arms out', arms: { 1: [0, 1.45, 0.05], [-1]: [0, 1.45, 0.05] } },
+  squat: { label: 'Squat', knee: 1.1, lean: 0.85, rate: 0.6, shinCap: 0.18, arms: { 1: [-1.45, 0.1, 0.1], [-1]: [-1.45, 0.1, 0.1] } },
+  bow: { label: 'Bow', lean: 0.55, knee: 0.15 },
+  oneLeg: { label: 'One leg', lift: 1, rate: 0.7, arms: { 1: [0, 0.75, 0.25], [-1]: [0, 0.75, 0.25] } },
+};
+
 export const JUMP = { knee: 0.6, lean: 0.302, launchLean: -0.028, arm: -0.372 };
 
 export const TUNING = {
@@ -52,7 +63,10 @@ export class Controller {
     this.t = 0;
     this.modeT = 0;
     this.swing = 1;
-    this.input = { dir: new THREE.Vector3(), fast: false, jump: false };
+    this.input = { dir: new THREE.Vector3(), fast: false, jump: false, pose: null };
+    this.poseW = 0;
+    this.activePose = null;
+    this.poseT = 0;
     this.metrics = {};
     this.com = new THREE.Vector3();
     this.comVel = new THREE.Vector3();
@@ -131,7 +145,7 @@ export class Controller {
     }
 
     switch (this.mode) {
-      case 'stand': this.stand(dt, s); break;
+      case 'stand': this.stand(dt, s, this.poseOpts(dt)); break;
       case 'walk': this.walk(dt, s); break;
       case 'crouch': case 'launch': case 'flight': case 'land': this.jump(dt, s); break;
       case 'fallen': this.fallen(dt, s); break;
@@ -139,7 +153,9 @@ export class Controller {
   }
 
   // --- shared pieces -------------------------------------------------------
-  upperBody(s, lean, armSwing = 0, armOut = 0.12, elbow = 0.3) {
+  // arms (optional): per side [shoulderPitch, shoulderRoll, elbow]; pitch < 0 raises
+  // the arm forward, roll > 0 raises it sideways. Joint limits still clamp in Jolt.
+  upperBody(s, lean, armSwing = 0, armOut = 0.12, elbow = 0.3, arms = null) {
     const r = this.r;
     r.setGains(P.spine, 14); r.setGains(P.chest, 14); r.setGains(P.head, 8);
     // Spine/chest keep the trunk at the requested world lean on top of the pelvis.
@@ -149,9 +165,15 @@ export class Controller {
     r.setRelTarget(P.head, this.rel(s[P.chest].rot, this.orient(0)));
     for (const side of [1, -1]) {
       const L = LEG[side];
-      r.setGains(L.arm, 6); r.setGains(L.fore, 6); r.setGains(L.hand, 4);
-      r.setRelTarget(L.arm, qa(X, armSwing * side).multiply(qa(Z, armOut * side)));
-      r.setHinge(L.fore, elbow + Math.max(0, -armSwing * side) * 0.6);
+      r.setGains(L.arm, arms ? 9 : 6); r.setGains(L.fore, 6); r.setGains(L.hand, 4);
+      if (arms) {
+        const [pitch, roll, elb] = arms[side];
+        r.setRelTarget(L.arm, qa(X, pitch).multiply(qa(Z, roll * side)));
+        r.setHinge(L.fore, elb);
+      } else {
+        r.setRelTarget(L.arm, qa(X, armSwing * side).multiply(qa(Z, armOut * side)));
+        r.setHinge(L.fore, elbow + Math.max(0, -armSwing * side) * 0.6);
+      }
       r.setRelTarget(L.hand, new THREE.Quaternion());
     }
   }
@@ -159,11 +181,11 @@ export class Controller {
   // Double-support leg: the whole posture is specified in world space (pelvis,
   // thigh, shin), so the hips also lock the legs-pelvis parallelogram sideways.
   // The ankle tilts the shin to pitch/roll, which moves the COM over the feet.
-  stanceLeg(s, side, pelvisDes, knee, shinPitch, shinRoll, f = { hip: 18, knee: 16, ankle: 10 }, toe = 0) {
+  stanceLeg(s, side, pelvisDes, knee, shinPitch, shinRoll, f = { hip: 18, knee: 16, ankle: 10 }, toe = 0, shinCap = 0.28) {
     const r = this.r, L = LEG[side];
     r.setGains(L.thigh, f.hip); r.setGains(L.shin, f.knee); r.setGains(L.foot, f.ankle);
     // Shin lean is capped by ankle dorsiflexion (20 deg); the thigh takes the rest of the knee bend.
-    const shinLean = Math.min(knee * 0.5, 0.28);
+    const shinLean = Math.min(knee * 0.5, shinCap);
     const shinDes = this.orient(shinPitch + shinLean, shinRoll);
     const thighDes = this.orient(shinPitch + shinLean - knee, shinRoll);
     r.setRelTarget(L.thigh, this.rel(pelvisDes, thighDes));
@@ -171,31 +193,82 @@ export class Controller {
     r.setRelTarget(L.foot, this.rel(shinDes, s[L.foot].rot).multiply(qa(X, toe)));
   }
 
-  balanceErr(s) {
-    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.06);
+  balanceErr(s, shift = 0, stanceSide = -1) {
+    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5);
+    if (shift > 0) c.lerp(s[LEG[stanceSide].foot].pos, shift);
+    c.addScaledVector(this.fwd, 0.06);
     const e = this.com.clone().sub(c);
     return { ef: e.dot(this.fwd), el: e.dot(this.left), vf: this.comVel.dot(this.fwd), vl: this.comVel.dot(this.left), center: c };
   }
 
+  // Blend toward the requested pose (this.input.pose). Poses only change muscle
+  // targets; balance, gravity and joint limits still decide what the body does.
+  poseOpts(dt) {
+    const want = POSES[this.input.pose] ? this.input.pose : null;
+    if (this.poseW <= 0) { this.activePose = want; this.poseT = 0; }
+    const target = want && want === this.activePose ? 1 : 0;
+    const p = POSES[this.activePose];
+    const rate = (p && p.rate) || 1.5;
+    this.poseW = clamp(this.poseW + clamp(target - this.poseW, -rate * dt, rate * dt), 0, 1);
+    this.poseT += dt;
+    if (!p || this.poseW <= 0) return {};
+    const w = smooth(this.poseW);
+    const def = [0, 0.12, 0.3];
+    const armOf = (side) => {
+      const a = p.arms && p.arms[side];
+      const v = typeof a === 'function' ? a(this.poseT) : a || def;
+      return def.map((d, i) => lerp(d, v[i], w));
+    };
+    const o = { knee: lerp(0.12, p.knee ?? 0.12, w), lean: lerp(0.03, p.lean ?? 0.03, w), arms: { 1: armOf(1), [-1]: armOf(-1) } };
+    if (o.knee > 0.5) { o.kp = 3; o.kd = 1.5; }
+    if (p.shinCap) o.shinCap = p.shinCap;
+    if (p.lift) {
+      o.liftSide = p.lift;
+      o.shift = clamp(this.poseW / 0.5, 0, 1);
+      // Lift only once the weight is over the stance foot.
+      o.lift = smooth(clamp((this.poseW - 0.55) / 0.45, 0, 1));
+    }
+    return o;
+  }
+
   // --- modes ---------------------------------------------------------------
   stand(dt, s, opts = {}) {
-    const { ef, el, vf, vl, center } = this.balanceErr(s);
+    const ls = opts.liftSide || 0, sts = -ls;
+    const { ef, el, vf, vl, center } = this.balanceErr(s, opts.shift || 0, sts || -1);
     const knee = opts.knee ?? 0.12;
     const pitch = clamp(-((opts.kp ?? TUNING.ankleKp) * ef + (opts.kd ?? TUNING.ankleKd) * vf), -0.3, 0.3);
-    const roll = clamp(TUNING.ankleKp * el + TUNING.ankleKd * vl, -0.2, 0.2);
+    const single = opts.lift > 0.02;
+    // Weight still shifted onto one foot (lifting or lowering): keep the stronger lateral balance.
+    const loaded = single || (opts.shift || 0) > 0.3;
+    const roll = loaded ? clamp(3.5 * el + 1.2 * vl, -0.26, 0.26) : clamp(TUNING.ankleKp * el + TUNING.ankleKd * vl, -0.2, 0.2);
     const pelvisDes = this.orient(opts.lean ?? 0.03);
     const gains = opts.gains || { hip: 18, knee: 16, ankle: 10 };
-    for (const side of [1, -1]) this.stanceLeg(s, side, pelvisDes, knee, pitch, roll, gains, opts.toe || 0);
-    this.upperBody(s, opts.lean ?? 0.03, opts.armSwing ?? 0, opts.armOut ?? 0.12, opts.elbow ?? 0.3);
+    for (const side of [1, -1]) {
+      if (side === ls && opts.lift > 0.02) {
+        // Raised leg: thigh forward, knee bent, foot level. The knee stays bent until the
+        // thigh is half down, so the foot comes down under the body instead of kicking forward.
+        const L = LEG[side], r = this.r;
+        r.setGains(L.thigh, 14); r.setGains(L.shin, 12); r.setGains(L.foot, 8);
+        r.setRelTarget(L.thigh, qa(X, -1.25 * opts.lift));
+        r.setHinge(L.shin, 1.5 * Math.min(1, opts.lift * 2));
+        r.setRelTarget(L.foot, this.rel(s[L.shin].rot, this.orient(0))); // keep the sole level for landing
+      } else {
+        this.stanceLeg(s, side, pelvisDes, knee, pitch, roll, side === sts && loaded ? { hip: 22, knee: 18, ankle: 20 } : gains, opts.toe || 0, opts.shinCap ?? 0.28);
+      }
+    }
+    this.upperBody(s, opts.lean ?? 0.03, opts.armSwing ?? 0, opts.armOut ?? 0.12, opts.elbow ?? 0.3, opts.arms || null);
     if (opts.noTransitions) return;
 
     // Push recovery / start walking / turn in place.
-    const cp = this.capture.clone().sub(center);
+    // Judge recovery against the real support: both feet, or the stance foot on one leg
+    // (not the shifting balance target, which would read a weight shift as a fall).
+    const support = single ? s[LEG[sts].foot].pos.clone().addScaledVector(this.fwd, 0.06) : this.balanceErr(s).center;
+    const cp = this.capture.clone().sub(support);
     const cpf = cp.dot(this.fwd), cpl = cp.dot(this.left);
     const footYaw = new THREE.Vector3(0, 0, 1).applyQuaternion(s[P.hips].rot);
     let yawErr = this.heading - Math.atan2(footYaw.x, footYaw.z);
     yawErr = Math.atan2(Math.sin(yawErr), Math.cos(yawErr));
-    const outside = cpf > 0.16 || cpf < -0.1 || Math.abs(cpl) > 0.17;
+    const outside = cpf > 0.16 || cpf < -0.1 || Math.abs(cpl) > (single ? 0.1 : 0.17);
     if (this.vd > 0.05 || outside || Math.abs(yawErr) > 0.35) {
       this.recoverSteps = outside && this.vd <= 0.05 ? 3 : 0;
       // Step with the leg on the side the body is falling towards, else the unloaded one.
@@ -206,7 +279,7 @@ export class Controller {
       return;
     }
     const settled = this.modeT > 0.3 && Math.hypot(this.comVel.x, this.comVel.z) < 0.15;
-    if (this.input.jump && settled && this.contact[1] && this.contact[-1]) { this.input.jump = false; this.setMode('crouch'); }
+    if (this.input.jump && settled && this.poseW <= 0 && this.contact[1] && this.contact[-1]) { this.input.jump = false; this.setMode('crouch'); }
   }
 
   beginStep(s) {
