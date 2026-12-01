@@ -1,0 +1,341 @@
+// Physics-based locomotion controller: no animation clips. Every joint gets a
+// target orientation that its torque-limited Jolt motor ("muscle") tries to reach;
+// balance comes from feedback on the centre of mass (COM).
+//  - Stand: ankle/hip strategy driving the COM over the feet, upright pelvis via stance hips.
+//  - Walk: SIMBICON-style finite-state gait with Raibert foot placement.
+//  - Jump: crouch -> explosive extension -> flight -> absorbing landing.
+//  - Push recovery: if the capture point leaves the feet, take recovery steps.
+import * as THREE from 'three';
+import { P } from './ragdoll.js';
+
+const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
+const G = 9.81;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (t) => t * t * (3 - 2 * t);
+
+const qa = (axis, a) => new THREE.Quaternion().setFromAxisAngle(axis, a);
+const LEG = {
+  1: { thigh: P.lThigh, shin: P.lShin, foot: P.lFoot, arm: P.lUpperArm, fore: P.lLowerArm, hand: P.lHand },
+  [-1]: { thigh: P.rThigh, shin: P.rShin, foot: P.rFoot, arm: P.rUpperArm, fore: P.rLowerArm, hand: P.rHand },
+};
+
+export const JUMP = { knee: 0.8, lean: 0.4, launchLean: 0, arm: -0.6 };
+
+export const TUNING = {
+  stepTime: 0.386,
+  walkSpeed: 1.2,
+  fastSpeed: 1.5,
+  raibertK: 0.066,
+  raibertKLat: 0.23,
+  stepWidth: 0.129,
+  swingKnee: 1.11,
+  ankleKp: 2.2,
+  ankleKd: 0.6,
+  lean0: 0.12,
+  leanV: 0.049,
+  placeV: 0.302,
+  placeD: 0.047,
+  lift: 0.326,
+  stanceKnee: 0.171,
+  pushOff: 0.054,
+};
+
+export class Controller {
+  constructor(ragdoll) {
+    this.r = ragdoll;
+    this.state = [];
+    this.mode = 'stand';
+    this.heading = ragdoll.spawnYaw || 0;
+    this.vd = 0;
+    this.t = 0;
+    this.modeT = 0;
+    this.swing = 1;
+    this.input = { dir: new THREE.Vector3(), fast: false, jump: false };
+    this.metrics = {};
+    this.com = new THREE.Vector3();
+    this.comVel = new THREE.Vector3();
+    this.capture = new THREE.Vector3();
+    this.footTarget = new THREE.Vector3();
+    this.recoverSteps = 0;
+    this.fallenT = 0;
+    this.time = 0;
+  }
+
+  get Qh() { return qa(Y, this.heading); }
+  get fwd() { return new THREE.Vector3(Math.sin(this.heading), 0, Math.cos(this.heading)); }
+  get left() { return new THREE.Vector3(Math.cos(this.heading), 0, -Math.sin(this.heading)); }
+
+  orient(pitch, roll = 0, yawOff = 0) {
+    return qa(Y, this.heading + yawOff).multiply(qa(X, pitch)).multiply(qa(Z, roll));
+  }
+
+  // Relative joint target from desired world orientations.
+  rel(parentRot, childRot) { return parentRot.clone().invert().multiply(childRot); }
+
+  measure() {
+    const s = this.r.readState(this.state);
+    const M = this.r.totalMass;
+    this.com.set(0, 0, 0); this.comVel.set(0, 0, 0);
+    let m = 0;
+    s.forEach((b, i) => {
+      const mi = this.r.world.bodyInterface ? this.partMass(i) : 1;
+      this.com.addScaledVector(b.com, mi); this.comVel.addScaledVector(b.vel, mi); m += mi;
+    });
+    this.com.divideScalar(m); this.comVel.divideScalar(m);
+    const groundY = Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) - 0.09;
+    const h = Math.max(0.3, this.com.y - groundY);
+    const w0 = Math.sqrt(G / h);
+    this.capture.copy(this.com).addScaledVector(this.comVel, 1 / w0);
+    this.capture.y = groundY;
+    this.contact = { 1: this.r.touching(P.lFoot), [-1]: this.r.touching(P.rFoot) };
+    this.up = new THREE.Vector3(0, 1, 0).applyQuaternion(s[P.chest].rot).y;
+    void M;
+    return s;
+  }
+
+  partMass(i) { return this._masses ? this._masses[i] : (this._masses = this.r.bodies.map((b) => 1 / b.GetMotionProperties().GetInverseMass()))[i]; }
+
+  setMode(m) { this.mode = m; this.modeT = 0; }
+
+  update(dt) {
+    this.time += dt;
+    this.modeT += dt;
+    const s = this.measure();
+    const inp = this.input;
+
+    // Heading follows input direction with a turn-rate limit.
+    const mag = Math.min(1, inp.dir.length());
+    let turnErr = 0;
+    if (mag > 0.1 && this.mode !== 'fallen') {
+      const want = Math.atan2(inp.dir.x, inp.dir.z);
+      let d = want - this.heading;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      turnErr = Math.abs(d);
+      this.heading += clamp(d, -1.8 * dt, 1.8 * dt);
+    }
+    // Slow down for sharp turns, then speed up once facing the new direction.
+    const turnScale = clamp(Math.cos(turnErr), 0.2, 1);
+    const target = mag > 0.1 ? (inp.fast ? TUNING.fastSpeed : TUNING.walkSpeed) * mag * turnScale : 0;
+    this.vd += clamp(target - this.vd, -1.2 * dt, 0.9 * dt);
+
+    const airborne = this.mode === 'flight';
+    if (this.mode !== 'fallen' && (this.up < (airborne ? -0.2 : 0.35) || this.com.y - Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) < 0.45)) {
+      this.setMode('fallen');
+    }
+
+    switch (this.mode) {
+      case 'stand': this.stand(dt, s); break;
+      case 'walk': this.walk(dt, s); break;
+      case 'crouch': case 'launch': case 'flight': case 'land': this.jump(dt, s); break;
+      case 'fallen': this.fallen(dt, s); break;
+    }
+  }
+
+  // --- shared pieces -------------------------------------------------------
+  upperBody(s, lean, armSwing = 0, armOut = 0.12, elbow = 0.3) {
+    const r = this.r;
+    r.setGains(P.spine, 14); r.setGains(P.chest, 14); r.setGains(P.head, 8);
+    // Spine/chest keep the trunk at the requested world lean on top of the pelvis.
+    const chestDes = this.orient(lean * 1.3);
+    r.setRelTarget(P.spine, this.rel(s[P.hips].rot, this.orient(lean * 1.15)));
+    r.setRelTarget(P.chest, this.rel(s[P.spine].rot, chestDes));
+    r.setRelTarget(P.head, this.rel(s[P.chest].rot, this.orient(0)));
+    for (const side of [1, -1]) {
+      const L = LEG[side];
+      r.setGains(L.arm, 6); r.setGains(L.fore, 6); r.setGains(L.hand, 4);
+      r.setRelTarget(L.arm, qa(X, armSwing * side).multiply(qa(Z, armOut * side)));
+      r.setHinge(L.fore, elbow + Math.max(0, -armSwing * side) * 0.6);
+      r.setRelTarget(L.hand, new THREE.Quaternion());
+    }
+  }
+
+  // Double-support leg: the whole posture is specified in world space (pelvis,
+  // thigh, shin), so the hips also lock the legs-pelvis parallelogram sideways.
+  // The ankle tilts the shin to pitch/roll, which moves the COM over the feet.
+  stanceLeg(s, side, pelvisDes, knee, shinPitch, shinRoll, f = { hip: 18, knee: 16, ankle: 10 }, toe = 0) {
+    const r = this.r, L = LEG[side];
+    r.setGains(L.thigh, f.hip); r.setGains(L.shin, f.knee); r.setGains(L.foot, f.ankle);
+    // Shin lean is capped by ankle dorsiflexion (20 deg); the thigh takes the rest of the knee bend.
+    const shinLean = Math.min(knee * 0.5, 0.28);
+    const shinDes = this.orient(shinPitch + shinLean, shinRoll);
+    const thighDes = this.orient(shinPitch + shinLean - knee, shinRoll);
+    r.setRelTarget(L.thigh, this.rel(pelvisDes, thighDes));
+    r.setHinge(L.shin, knee);
+    r.setRelTarget(L.foot, this.rel(shinDes, s[L.foot].rot).multiply(qa(X, toe)));
+  }
+
+  balanceErr(s) {
+    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.05);
+    const e = this.com.clone().sub(c);
+    return { ef: e.dot(this.fwd), el: e.dot(this.left), vf: this.comVel.dot(this.fwd), vl: this.comVel.dot(this.left), center: c };
+  }
+
+  // --- modes ---------------------------------------------------------------
+  stand(dt, s, opts = {}) {
+    const { ef, el, vf, vl, center } = this.balanceErr(s);
+    const knee = opts.knee ?? 0.12;
+    const pitch = clamp(-((opts.kp ?? TUNING.ankleKp) * ef + (opts.kd ?? TUNING.ankleKd) * vf), -0.3, 0.3);
+    const roll = clamp(TUNING.ankleKp * el + TUNING.ankleKd * vl, -0.2, 0.2);
+    const pelvisDes = this.orient(opts.lean ?? 0.03);
+    const gains = opts.gains || { hip: 18, knee: 16, ankle: 10 };
+    for (const side of [1, -1]) this.stanceLeg(s, side, pelvisDes, knee, pitch, roll, gains, opts.toe || 0);
+    this.upperBody(s, opts.lean ?? 0.03, opts.armSwing ?? 0, opts.armOut ?? 0.12, opts.elbow ?? 0.3);
+    if (opts.noTransitions) return;
+
+    // Push recovery / start walking / turn in place.
+    const cp = this.capture.clone().sub(center);
+    const cpf = cp.dot(this.fwd), cpl = cp.dot(this.left);
+    const footYaw = new THREE.Vector3(0, 0, 1).applyQuaternion(s[P.hips].rot);
+    let yawErr = this.heading - Math.atan2(footYaw.x, footYaw.z);
+    yawErr = Math.atan2(Math.sin(yawErr), Math.cos(yawErr));
+    const outside = cpf > 0.16 || cpf < -0.1 || Math.abs(cpl) > 0.17;
+    if (this.vd > 0.05 || outside || Math.abs(yawErr) > 0.35) {
+      this.recoverSteps = outside && this.vd <= 0.05 ? 3 : 0;
+      // Step with the leg on the side the body is falling towards, else the unloaded one.
+      const unloaded = this.contact[1] !== this.contact[-1] ? (this.contact[1] ? -1 : 1) : 0;
+      this.swing = unloaded || (Math.abs(cpl) > 0.08 ? Math.sign(cpl) : (s[P.lFoot].pos.clone().sub(this.capture).dot(this.fwd) < s[P.rFoot].pos.clone().sub(this.capture).dot(this.fwd) ? 1 : -1));
+      this.beginStep(s);
+      this.setMode('walk');
+      return;
+    }
+    if (this.input.jump && this.contact[1] && this.contact[-1]) { this.input.jump = false; this.setMode('crouch'); }
+  }
+
+  beginStep(s) {
+    this.t = 0;
+    this.swingStart = new THREE.Quaternion().copy(s[LEG[this.swing].thigh].rot);
+  }
+
+  walk(dt, s) {
+    const T = TUNING.stepTime;
+    this.t += dt;
+    const sw = this.swing, st = -sw;
+    const Ls = LEG[sw], Lt = LEG[st];
+    const fwd = this.fwd, left = this.left;
+    const phase = clamp(this.t / T, 0, 1);
+
+    // Torso: lean forward with speed; stance hip enforces it.
+    const lean = TUNING.lean0 + TUNING.leanV * this.vd;
+    const pelvisDes = this.orient(lean * 0.6);
+
+    // Raibert foot placement relative to the COM, expressed as a swing-thigh angle.
+    const vf = this.comVel.dot(fwd), vl = this.comVel.dot(left);
+    const placeF = vf * T * TUNING.placeV + TUNING.raibertK * (vf - this.vd) + TUNING.placeD;
+    // When falling toward the stance side, let the swing foot come in under the body.
+    const width = vl * sw < -0.15 ? 0.3 : 1;
+    const placeL = vl * T * TUNING.placeV + TUNING.raibertKLat * vl + sw * TUNING.stepWidth * width;
+    const hip = s[Ls.thigh].pos;
+    const comRel = this.com.clone().sub(hip);
+    const df = comRel.dot(fwd) + placeF, dl = comRel.dot(left) + placeL;
+    const Lleg = 0.8;
+    const thighPitch = -Math.asin(clamp(df / Lleg, -0.7, 0.7));
+    const thighRoll = Math.asin(clamp(dl / Lleg, -0.35, 0.35));
+    this.footTarget.copy(this.com).addScaledVector(fwd, placeF).addScaledVector(left, placeL);
+    this.footTarget.y = this.capture.y;
+
+    // Swing leg: lift (knee flexed) early, reach and extend late.
+    const knee = phase < 0.45 ? TUNING.swingKnee : lerp(TUNING.swingKnee, 0.08, smooth(clamp((phase - 0.45) / 0.35, 0, 1)));
+    const lift = phase < 0.45 ? -TUNING.lift * Math.sin(Math.PI * phase / 0.45) : 0;
+    const thighDes = this.orient(thighPitch + lift - knee * 0.25, thighRoll);
+    const blend = smooth(clamp(phase / 0.3, 0, 1));
+    const thighCmd = this.swingStart.clone().slerp(thighDes, blend);
+    const r = this.r;
+    r.setGains(Ls.thigh, 14); r.setGains(Ls.shin, 14); r.setGains(Ls.foot, 10);
+    r.setRelTarget(Ls.thigh, this.rel(s[P.hips].rot, thighCmd));
+    r.setHinge(Ls.shin, knee);
+    r.setRelTarget(Ls.foot, this.rel(s[Ls.shin].rot, this.orient(phase < 0.6 ? -0.15 : -0.05)));
+
+    // Stance leg: hip holds pelvis, ankle mildly corrects, push off late in stance.
+    const stanceKnee = TUNING.stanceKnee;
+    const pushOff = phase > 0.6 ? TUNING.pushOff * this.vd * smooth((phase - 0.6) / 0.4) : 0;
+    const L = LEG[st];
+    r.setGains(L.thigh, 20); r.setGains(L.shin, 18); r.setGains(L.foot, 5);
+    r.setRelTarget(L.thigh, this.rel(pelvisDes, s[L.thigh].rot));
+    r.setHinge(L.shin, stanceKnee);
+    const footDes = this.orient(pushOff);
+    r.setRelTarget(L.foot, this.rel(s[L.shin].rot, footDes));
+
+    // Arms swing opposite to the legs.
+    const swingAmt = (0.15 + 0.25 * this.vd) * Math.cos(Math.PI * phase);
+    this.upperBody(s, lean, -swingAmt * st * 1, 0.12, 0.35);
+    void Lt;
+
+    // Step switch on swing-foot touchdown (or timeout).
+    if ((phase > 0.7 && this.contact[sw]) || this.t > T * 1.5) {
+      if (this.recoverSteps > 0) this.recoverSteps--;
+      this.swing = st;
+      this.beginStep(s);
+      const slow = Math.abs(vf) < 0.25 && Math.abs(vl) < 0.25;
+      const footYaw = new THREE.Vector3(0, 0, 1).applyQuaternion(s[P.hips].rot);
+      let yawErr = this.heading - Math.atan2(footYaw.x, footYaw.z);
+      yawErr = Math.atan2(Math.sin(yawErr), Math.cos(yawErr));
+      if (this.vd < 0.05 && slow && this.recoverSteps === 0 && Math.abs(yawErr) < 0.2) this.setMode('stand');
+    }
+    if (this.input.jump) this.input.jump = false;
+  }
+
+  jump(dt, s) {
+    const r = this.r;
+    const { ef, vf } = this.balanceErr(s);
+    if (this.mode === 'crouch') {
+      const k = smooth(clamp(this.modeT / 0.55, 0, 1));
+      this.stand(dt, s, { knee: JUMP.knee * k, lean: JUMP.lean * k, armSwing: 0.7 * k, elbow: 0.2, kp: 3, kd: 1.5, noTransitions: true });
+      if (this.modeT > 0.7) this.setMode("launch");
+    } else if (this.mode === 'launch') {
+      // Maximum-effort extension; height comes only from motor torque limits.
+      // The posture stays COM-over-feet so the push is vertical; toes push last.
+      const toe = smooth(clamp((this.modeT - 0.08) / 0.12, 0, 1)) * 0.6;
+      this.stand(dt, s, { knee: 0, lean: JUMP.launchLean, armSwing: JUMP.arm, elbow: 0.2, kp: 3, kd: 1.5, toe, noTransitions: true, gains: { hip: 26, knee: 28, ankle: 24 } });
+      for (const side of [1, -1]) { r.setGains(LEG[side].arm, 10); }
+      if ((!this.contact[1] && !this.contact[-1] && this.modeT > 0.05) || this.modeT > 0.35) this.setMode('flight');
+    } else if (this.mode === 'flight') {
+      // Aim both feet under the predicted landing COM (world-space leg targets).
+      const tuck = smooth(clamp(this.modeT / 0.15, 0, 1));
+      const knee = 0.4 * tuck;
+      const fwd = this.fwd, left = this.left;
+      for (const side of [1, -1]) {
+        const L = LEG[side];
+        r.setGains(L.thigh, 11); r.setGains(L.shin, 12); r.setGains(L.foot, 10);
+        const rel = this.com.clone().sub(s[L.thigh].pos);
+        const df = rel.dot(fwd) + this.comVel.dot(fwd) * 0.12;
+        const dl = this.comVel.dot(left) * 0.12; // under the hip sideways
+        const thighDes = this.orient(-Math.asin(clamp(df / 0.75, -0.6, 0.6)) - knee * 0.6, Math.asin(clamp(dl / 0.75, -0.3, 0.3)));
+        r.setRelTarget(L.thigh, this.rel(s[P.hips].rot, thighDes));
+        r.setHinge(L.shin, knee);
+        r.setRelTarget(L.foot, this.rel(s[L.shin].rot, this.orient(0)));
+      }
+      this.upperBody(s, 0.08, -0.4, 0.3, 0.3);
+      if ((this.contact[1] || this.contact[-1]) && this.modeT > 0.08) this.setMode('land');
+      if (this.modeT > 1.5) this.setMode('land');
+    } else if (this.mode === 'land') {
+      // Absorb: soft knees first, then stiffen back to standing.
+      const k = smooth(clamp(this.modeT / 0.5, 0, 1));
+      this.stand(dt, s, {
+        knee: lerp(0.75, 0.12, k), lean: lerp(0.3, 0.03, k), armSwing: lerp(-0.4, 0, k), armOut: 0.25,
+        gains: { hip: lerp(10, 18, k), knee: lerp(8, 16, k), ankle: lerp(6, 10, k) }, noTransitions: this.modeT < 0.35,
+      });
+      if (this.mode === 'land' && this.modeT > 0.6) this.setMode('stand');
+    }
+  }
+
+  fallen(dt, s) {
+    // Mostly limp but with muscle tone, like a person who lost balance.
+    const r = this.r;
+    if (this.modeT < dt * 1.5) r.setStrength(0.25);
+    for (const j of r.joints) {
+      if (!j) continue;
+      r.setGains(j.part, 4);
+      if (j.type === 'hinge') r.setHinge(j.part, 0.3); else r.setRelTarget(j.part, new THREE.Quaternion());
+    }
+    if (this.modeT > 2.5 && this.autoRespawn !== false) this.respawn();
+  }
+
+  respawn(pos) {
+    const p = pos || [this.state[P.hips].pos.x, 0.03, this.state[P.hips].pos.z];
+    this.r.teleport(p, this.heading);
+    this.r.setStrength(1);
+    this.vd = 0;
+    this.setMode('stand');
+  }
+}
