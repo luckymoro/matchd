@@ -16,17 +16,28 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 await page.goto(url + (url.includes('?') ? '&' : '?') + 'capture&auto');
 await page.waitForFunction(() => window.demo, null, { timeout: 90000 });
-await page.evaluate(() => { window.demo.cam.dist = 3.2; window.demo.cam.pitch = 0.22; });
+await page.evaluate(() => {
+  window.demo.cam.dist = 3.0; window.demo.cam.pitch = 0.2;
+  // Video framing: hide the panels, show one caption with the current step.
+  for (const id of ['hud', 'muscles', 'help']) document.getElementById(id).style.display = 'none';
+  const cap = document.createElement('div');
+  cap.id = 'caption';
+  cap.style.cssText = 'position:fixed;left:16px;top:14px;color:#fff;font:600 20px system-ui;text-shadow:0 1px 4px #000;';
+  document.body.appendChild(cap);
+});
 
 const t0 = Date.now();
 let falls = 0, prevMode = '';
 for (let i = 0; i < frames; i++) {
   const st = await page.evaluate(([i, fps]) => {
     const t = i / fps;
-    // Slow orbit so the body is seen from the front, side and back.
-    window.demo.cam.yaw = Math.PI * 0.75 + 0.9 * Math.sin(t / 9);
-    window.demo.tick(1 / fps);
-    return window.demo.ctrl.mode;
+    // Front three-quarter view that slowly swings around the character.
+    const d = window.demo;
+    d.cam.yaw = d.ctrl.heading + 0.75 * Math.sin(t / 7) + 0.35;
+    d.tick(1 / fps);
+    const over = Math.max(...d.ragdoll.jointReport().map((j) => j.over));
+    document.getElementById('caption').innerHTML = `${d.auto.label}<br><span style="font-weight:400;font-size:14px">Jolt physics · muscles only · joint-limit overshoot ${over.toFixed(1)}°</span>`;
+    return d.ctrl.mode;
   }, [i, fps]);
   if (st === 'fallen' && prevMode !== 'fallen') falls++;
   prevMode = st;
