@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ar" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NOVA · Jolt Physical Character (TPS demo)</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; font-family: system-ui, sans-serif; }
+    #app { position: fixed; inset: 0; }
+    .panel { position: fixed; color: #e6edf3; background: rgba(13, 17, 23, 0.78); border: 1px solid #30363d; border-radius: 10px; padding: 10px 12px; font-size: 12.5px; line-height: 1.5; backdrop-filter: blur(4px); }
+    #hud { top: 12px; left: 12px; min-width: 230px; }
+    #help { bottom: 12px; left: 12px; }
+    #muscles { top: 12px; right: 12px; width: 220px; }
+    #hud b, #muscles b { color: #7ee787; }
+    .row { display: flex; justify-content: space-between; gap: 12px; }
+    .bar { height: 6px; background: #21262d; border-radius: 3px; overflow: hidden; margin: 1px 0 4px; }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #3fb950, #d29922, #f85149); }
+    kbd { background: #21262d; border: 1px solid #30363d; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 11px; }
+    #mode { font-size: 15px; font-weight: 600; }
+    input[type=range] { width: 100%; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #e6edf3; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="loading">Loading Jolt Physics (WASM)…</div>
+  <div id="hud" class="panel">
+    <div class="row"><span>State</span><span id="mode">-</span></div>
+    <div class="row"><span>Speed</span><span id="speed">-</span></div>
+    <div class="row"><span>Target speed</span><span id="vd">-</span></div>
+    <div class="row"><span>COM height</span><span id="comh">-</span></div>
+    <div class="row"><span>Feet contact</span><span id="feet">-</span></div>
+    <div class="row"><span>Joint-limit overshoot</span><span id="over">-</span></div>
+    <div class="row"><span>Physics</span><span id="perf">-</span></div>
+    <div style="margin-top:6px">Muscle strength <span id="strv">100%</span></div>
+    <input id="strength" type="range" min="0" max="150" value="100" />
+    <label><input id="dbg" type="checkbox" checked /> Balance markers (COM / capture point / next foot)</label><br />
+    <label><input id="effort" type="checkbox" checked /> Colour body by muscle effort</label>
+  </div>
+  <div id="muscles" class="panel"><b>Muscle effort</b> (torque / max)<div id="mlist"></div></div>
+  <div id="help" class="panel">
+    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk (camera-relative) · <kbd>Shift</kbd> fast ·
+    <kbd>Space</kbd> jump · <kbd>F</kbd> random shove · <kbd>Click</kbd> body part = push it ·
+    <kbd>R</kbd> respawn · <kbd>L</kbd> go limp<br />
+    Drag = orbit camera · Wheel = zoom · No animation clips: every pose comes from torque-limited Jolt joint motors.
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
