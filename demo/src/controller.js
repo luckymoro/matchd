@@ -26,7 +26,7 @@ export const POSES = {
   wave: { label: 'Wave', arms: { [-1]: (t) => [-1.95, 0.35, 0.75 + 0.45 * Math.sin(t * 4 * Math.PI)] } },
   armsUp: { label: 'Arms up', arms: { 1: [-2.0, 0.15, 0.1], [-1]: [-2.0, 0.15, 0.1] } },
   armsOut: { label: 'Arms out', arms: { 1: [0, 1.45, 0.05], [-1]: [0, 1.45, 0.05] } },
-  squat: { label: 'Squat', knee: 1.1, lean: 0.85, rate: 0.6, shinCap: 0.18, arms: { 1: [-1.45, 0.1, 0.1], [-1]: [-1.45, 0.1, 0.1] } },
+  squat: { label: 'Squat', knee: 1.1, lean: 0.85, rate: 0.6, shinCap: 0.18, arms: { 1: [-2.0, 0.1, 0.15], [-1]: [-2.0, 0.1, 0.15] } },
   bow: { label: 'Bow', lean: 0.55, knee: 0.15 },
   oneLeg: { label: 'One leg', lift: 1, rate: 0.7, arms: { 1: [0, 0.75, 0.25], [-1]: [0, 0.75, 0.25] } },
 };
