@@ -6,7 +6,7 @@
 //  - Jump: crouch -> explosive extension -> flight -> absorbing landing.
 //  - Push recovery: if the capture point leaves the feet, take recovery steps.
 import * as THREE from 'three';
-import { P } from './ragdoll.js';
+import { P, ANKLE_H, LEG_LEN } from './ragdoll.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
 const G = 9.81;
@@ -20,25 +20,26 @@ const LEG = {
   [-1]: { thigh: P.rThigh, shin: P.rShin, foot: P.rFoot, arm: P.rUpperArm, fore: P.rLowerArm, hand: P.rHand },
 };
 
-export const JUMP = { knee: 0.8, lean: 0.4, launchLean: 0, arm: -0.6 };
+export const JUMP = { knee: 0.6, lean: 0.302, launchLean: -0.028, arm: -0.372 };
 
 export const TUNING = {
-  stepTime: 0.386,
+  stepTime: 0.307,
   walkSpeed: 1.2,
   fastSpeed: 1.5,
-  raibertK: 0.066,
-  raibertKLat: 0.23,
-  stepWidth: 0.129,
-  swingKnee: 1.11,
+  raibertK: 0.138,
+  raibertKLat: 0.161,
+  stepWidth: 0.16,
+  swingKnee: 1.126,
   ankleKp: 2.2,
   ankleKd: 0.6,
-  lean0: 0.12,
-  leanV: 0.049,
-  placeV: 0.302,
+  lean0: 0.16,
+  leanV: 0.011,
+  placeV: 0.453,
   placeD: 0.047,
-  lift: 0.326,
-  stanceKnee: 0.171,
-  pushOff: 0.054,
+  lift: 0.464,
+  stanceKnee: 0.224,
+  pushOff: 0.082,
+  cpK: 0.89,
 };
 
 export class Controller {
@@ -83,7 +84,7 @@ export class Controller {
       this.com.addScaledVector(b.com, mi); this.comVel.addScaledVector(b.vel, mi); m += mi;
     });
     this.com.divideScalar(m); this.comVel.divideScalar(m);
-    const groundY = Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) - 0.09;
+    const groundY = Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) - ANKLE_H;
     const h = Math.max(0.3, this.com.y - groundY);
     const w0 = Math.sqrt(G / h);
     this.capture.copy(this.com).addScaledVector(this.comVel, 1 / w0);
@@ -171,7 +172,7 @@ export class Controller {
   }
 
   balanceErr(s) {
-    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.05);
+    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.06);
     const e = this.com.clone().sub(c);
     return { ef: e.dot(this.fwd), el: e.dot(this.left), vf: this.comVel.dot(this.fwd), vl: this.comVel.dot(this.left), center: c };
   }
@@ -211,6 +212,7 @@ export class Controller {
   beginStep(s) {
     this.t = 0;
     this.swingStart = new THREE.Quaternion().copy(s[LEG[this.swing].thigh].rot);
+    this.kneeStart = null;
   }
 
   walk(dt, s) {
@@ -221,13 +223,29 @@ export class Controller {
     const fwd = this.fwd, left = this.left;
     const phase = clamp(this.t / T, 0, 1);
 
+    // Contacts contradict the plan (planned stance foot bounced off, swing foot still
+    // loaded): swap roles instead of flinging the unloaded leg with the stance hip.
+    if (phase < 0.5 && this.contact[sw] && !this.contact[st]) {
+      this.swapT = (this.swapT || 0) + dt;
+      if (this.swapT > 0.03) {
+        this.swapT = 0; this.swing = st; this.beginStep(s);
+        // The (bent) former swing knee eases straight instead of kicking the foot forward.
+        this.kneeStart = this.r.joints[LEG[sw].shin].c.GetCurrentAngle();
+        return;
+      }
+    } else this.swapT = 0;
+
     // Torso: lean forward with speed; stance hip enforces it.
     const lean = TUNING.lean0 + TUNING.leanV * this.vd;
     const pelvisDes = this.orient(lean * 0.6);
 
     // Raibert foot placement relative to the COM, expressed as a swing-thigh angle.
     const vf = this.comVel.dot(fwd), vl = this.comVel.dot(left);
-    const placeF = vf * T * TUNING.placeV + TUNING.raibertK * (vf - this.vd) + TUNING.placeD;
+    let placeF = vf * T * TUNING.placeV + TUNING.raibertK * (vf - this.vd) + TUNING.placeD;
+    // Stopping or moving backward: step to the capture point so momentum comes to rest there.
+    const cpF = TUNING.cpK * vf / Math.sqrt(G / Math.max(0.6, this.com.y - this.capture.y));
+    placeF = lerp(placeF, cpF, clamp(1 - this.vd / 0.4, 0, 1));
+    if (vf < 0) placeF = Math.min(placeF, cpF);
     // When falling toward the stance side, let the swing foot come in under the body.
     const width = vl * sw < -0.15 ? 0.3 : 1;
     let placeL = vl * T * TUNING.placeV + TUNING.raibertKLat * vl + sw * TUNING.stepWidth * width;
@@ -237,7 +255,7 @@ export class Controller {
     const hip = s[Ls.thigh].pos;
     const comRel = this.com.clone().sub(hip);
     const df = comRel.dot(fwd) + placeF, dl = comRel.dot(left) + placeL;
-    const Lleg = 0.8;
+    const Lleg = LEG_LEN;
     const thighPitch = -Math.asin(clamp(df / Lleg, -0.7, 0.7));
     const thighRoll = Math.asin(clamp(dl / Lleg, -0.35, 0.35));
     this.footTarget.copy(this.com).addScaledVector(fwd, placeF).addScaledVector(left, placeL);
@@ -260,8 +278,11 @@ export class Controller {
     const pushOff = phase > 0.6 ? TUNING.pushOff * this.vd * smooth((phase - 0.6) / 0.4) : 0;
     const L = LEG[st];
     r.setGains(L.thigh, 20); r.setGains(L.shin, 18); r.setGains(L.foot, 5);
-    r.setRelTarget(L.thigh, this.rel(pelvisDes, s[L.thigh].rot));
-    r.setHinge(L.shin, stanceKnee);
+    // A stance hip can only level the pelvis through a loaded foot; when that foot is
+    // off the ground, bring the leg back under the body instead of flinging it.
+    if (this.contact[st] || phase > 0.5) r.setRelTarget(L.thigh, this.rel(pelvisDes, s[L.thigh].rot));
+    else r.setRelTarget(L.thigh, this.rel(s[P.hips].rot, this.orient(-0.05)));
+    r.setHinge(L.shin, lerp(Math.max(stanceKnee, this.kneeStart ?? stanceKnee), stanceKnee, smooth(clamp(phase / 0.4, 0, 1))));
     const footDes = this.orient(pushOff);
     r.setRelTarget(L.foot, this.rel(s[L.shin].rot, footDes));
 
@@ -310,7 +331,7 @@ export class Controller {
         const rel = this.com.clone().sub(s[L.thigh].pos);
         const df = rel.dot(fwd) + this.comVel.dot(fwd) * 0.12;
         const dl = this.comVel.dot(left) * 0.12; // under the hip sideways
-        const thighDes = this.orient(-Math.asin(clamp(df / 0.75, -0.6, 0.6)) - knee * 0.6, Math.asin(clamp(dl / 0.75, -0.3, 0.3)));
+        const thighDes = this.orient(-Math.asin(clamp(df / (LEG_LEN * 0.93), -0.6, 0.6)) - knee * 0.6, Math.asin(clamp(dl / (LEG_LEN * 0.93), -0.3, 0.3)));
         r.setRelTarget(L.thigh, this.rel(s[P.hips].rot, thighDes));
         r.setHinge(L.shin, knee);
         r.setRelTarget(L.foot, this.rel(s[L.shin].rot, this.orient(0)));
