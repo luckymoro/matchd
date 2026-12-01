@@ -1,4 +1,4 @@
-// 16-part humanoid built on Jolt bodies + constraints. Proportions, mass split
+// 16-part humanoid built on Jolt bodies + constraints, shaped after the mannequin. Mass split
 // and torque limits follow the NOVA pack's active_ragdoll.cpp (1.78 m, 75 kg).
 // Every body has identity rotation in the rest pose (standing, arms down,
 // facing +Z, character-left = +X), so a joint's relative rotation is identity at rest.
@@ -15,23 +15,30 @@ export const P = {
 
 // origin = joint to parent (world, rest). shape: capsule from a to b (relative
 // to origin) with radius r, or box with half extents h at offset c.
+// Joint positions and segment lengths come from the mannequin rig
+// (public/models/mannequin.fbx scaled to 1.78 m, see tools/derive-body.mjs); legs
+// are straightened and arms lowered to 10 deg from vertical for the physics rest pose.
+export const ANKLE_H = 0.123;
+export const LEG_LEN = 0.916;
+const AX = 0.1736, AY = -0.9848; // arm rest direction (10 deg out from vertical)
+const arm = (side, a, b) => [[side * AX * a, AY * a, 0], [side * AX * b, AY * b, 0]];
 export const PARTS = [
-  { name: 'hips', parent: -1, origin: [0, 0.96, 0], mass: 0.22, shape: { cap: [[-0.075, 0.02, 0], [0.075, 0.02, 0]], r: 0.11 } },
-  { name: 'spine', parent: P.hips, origin: [0, 1.12, 0], mass: 0.16, shape: { cap: [[-0.05, 0.08, 0], [0.05, 0.08, 0]], r: 0.1 } },
-  { name: 'chest', parent: P.spine, origin: [0, 1.30, 0], mass: 0.18, shape: { cap: [[-0.08, 0.1, 0], [0.08, 0.1, 0]], r: 0.115 } },
-  { name: 'head', parent: P.chest, origin: [0, 1.50, 0], mass: 0.07, shape: { cap: [[0, 0.1, 0.01], [0, 0.17, 0.01]], r: 0.095 } },
-  { name: 'lUpperArm', parent: P.chest, origin: [0.20, 1.42, 0], mass: 0.022, shape: { cap: [[0.01, -0.04, 0], [0.02, -0.24, 0]], r: 0.045 } },
-  { name: 'lLowerArm', parent: P.lUpperArm, origin: [0.22, 1.14, 0], mass: 0.013, shape: { cap: [[0, -0.04, 0], [0.01, -0.22, 0]], r: 0.038 } },
-  { name: 'lHand', parent: P.lLowerArm, origin: [0.23, 0.88, 0], mass: 0.005, shape: { cap: [[0, -0.03, 0], [0, -0.09, 0]], r: 0.035 } },
-  { name: 'rUpperArm', parent: P.chest, origin: [-0.20, 1.42, 0], mass: 0.022, shape: { cap: [[-0.01, -0.04, 0], [-0.02, -0.24, 0]], r: 0.045 } },
-  { name: 'rLowerArm', parent: P.rUpperArm, origin: [-0.22, 1.14, 0], mass: 0.013, shape: { cap: [[0, -0.04, 0], [-0.01, -0.22, 0]], r: 0.038 } },
-  { name: 'rHand', parent: P.rLowerArm, origin: [-0.23, 0.88, 0], mass: 0.005, shape: { cap: [[0, -0.03, 0], [0, -0.09, 0]], r: 0.035 } },
-  { name: 'lThigh', parent: P.hips, origin: [0.10, 0.90, 0], mass: 0.095, shape: { cap: [[0, -0.07, 0], [0, -0.34, 0.005]], r: 0.065 } },
-  { name: 'lShin', parent: P.lThigh, origin: [0.10, 0.49, 0.01], mass: 0.035, shape: { cap: [[0, -0.05, 0], [0, -0.33, -0.01]], r: 0.05 } },
-  { name: 'lFoot', parent: P.lShin, origin: [0.10, 0.09, 0], mass: 0.015, shape: { box: [0.045, 0.03, 0.125], c: [0, -0.06, 0.055] } },
-  { name: 'rThigh', parent: P.hips, origin: [-0.10, 0.90, 0], mass: 0.095, shape: { cap: [[0, -0.07, 0], [0, -0.34, 0.005]], r: 0.065 } },
-  { name: 'rShin', parent: P.rThigh, origin: [-0.10, 0.49, 0.01], mass: 0.035, shape: { cap: [[0, -0.05, 0], [0, -0.33, -0.01]], r: 0.05 } },
-  { name: 'rFoot', parent: P.rShin, origin: [-0.10, 0.09, 0], mass: 0.015, shape: { box: [0.045, 0.03, 0.125], c: [0, -0.06, 0.055] } },
+  { name: 'hips', parent: -1, origin: [0, 1.088, 0], mass: 0.22, shape: { cap: [[-0.06, 0.03, 0], [0.06, 0.03, 0]], r: 0.1 } },
+  { name: 'spine', parent: P.hips, origin: [0, 1.275, -0.039], mass: 0.16, shape: { cap: [[-0.06, 0.05, 0.01], [0.06, 0.05, 0.01]], r: 0.1 } },
+  { name: 'chest', parent: P.spine, origin: [0, 1.39, -0.055], mass: 0.18, shape: { cap: [[-0.08, 0.07, 0], [0.08, 0.07, 0]], r: 0.11 } },
+  { name: 'head', parent: P.chest, origin: [0, 1.52, -0.074], mass: 0.07, shape: { cap: [[0, 0.1, 0.06], [0, 0.17, 0.06]], r: 0.09 } },
+  { name: 'lUpperArm', parent: P.chest, origin: [0.167, 1.446, -0.072], mass: 0.022, shape: { cap: arm(1, 0.03, 0.22), r: 0.045 } },
+  { name: 'lLowerArm', parent: P.lUpperArm, origin: [0.211, 1.195, -0.072], mass: 0.013, shape: { cap: arm(1, 0.03, 0.24), r: 0.038 } },
+  { name: 'lHand', parent: P.lLowerArm, origin: [0.259, 0.922, -0.072], mass: 0.005, shape: { cap: arm(1, 0.03, 0.15), r: 0.035 } },
+  { name: 'rUpperArm', parent: P.chest, origin: [-0.167, 1.446, -0.072], mass: 0.022, shape: { cap: arm(-1, 0.03, 0.22), r: 0.045 } },
+  { name: 'rLowerArm', parent: P.rUpperArm, origin: [-0.211, 1.195, -0.072], mass: 0.013, shape: { cap: arm(-1, 0.03, 0.24), r: 0.038 } },
+  { name: 'rHand', parent: P.rLowerArm, origin: [-0.259, 0.922, -0.072], mass: 0.005, shape: { cap: arm(-1, 0.03, 0.15), r: 0.035 } },
+  { name: 'lThigh', parent: P.hips, origin: [0.101, 1.039, 0], mass: 0.095, shape: { cap: [[0, -0.07, 0], [0, -0.4, 0]], r: 0.07 } },
+  { name: 'lShin', parent: P.lThigh, origin: [0.101, 0.571, 0], mass: 0.035, shape: { cap: [[0, -0.05, 0], [0, -0.39, 0]], r: 0.05 } },
+  { name: 'lFoot', parent: P.lShin, origin: [0.101, 0.123, 0], mass: 0.015, shape: { box: [0.06, 0.035, 0.14], c: [0, -0.088, 0.07] } },
+  { name: 'rThigh', parent: P.hips, origin: [-0.101, 1.039, 0], mass: 0.095, shape: { cap: [[0, -0.07, 0], [0, -0.4, 0]], r: 0.07 } },
+  { name: 'rShin', parent: P.rThigh, origin: [-0.101, 0.571, 0], mass: 0.035, shape: { cap: [[0, -0.05, 0], [0, -0.39, 0]], r: 0.05 } },
+  { name: 'rFoot', parent: P.rShin, origin: [-0.101, 0.123, 0], mass: 0.015, shape: { box: [0.06, 0.035, 0.14], c: [0, -0.088, 0.07] } },
 ];
 
 // Swing-twist joints use the twist axis = +X (pitch), so the asymmetric
