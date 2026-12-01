@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createWorld, buildScene } from './physics.js';
 import { Ragdoll, PARTS, P } from './ragdoll.js';
 import { Controller } from './controller.js';
+import { loadMannequin } from './mannequin.js';
 
 const DT = 1 / 240;
 const MAX_SUBSTEPS = 16;
@@ -10,7 +11,6 @@ const world = await createWorld();
 buildScene(world);
 const ragdoll = new Ragdoll(world, { position: [0, 0.03, 0] });
 const ctrl = new Controller(ragdoll);
-document.getElementById('loading').remove();
 
 // --- renderer / scene ------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -91,6 +91,18 @@ const partMeshes = PARTS.map((p, i) => {
   return { group: g, mesh: m, mat };
 });
 const pickables = partMeshes.map((p) => p.mesh);
+
+// The mannequin mesh, driven bone-by-bone from the physics bodies.
+let mannequin = null;
+try {
+  mannequin = await loadMannequin('/models/mannequin.fbx');
+  scene.add(mannequin.object);
+} catch (err) {
+  console.error('Mannequin failed to load, showing colliders instead', err);
+  document.getElementById('colliders').checked = true;
+}
+
+document.getElementById('loading').remove();
 
 // Balance markers.
 const mk = (color, r) => { const m = new THREE.Mesh(new THREE.RingGeometry(r * 0.6, r, 24), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, depthTest: false, transparent: true, opacity: 0.9 })); m.rotation.x = -Math.PI / 2; m.renderOrder = 10; scene.add(m); return m; };
@@ -201,11 +213,15 @@ function frame(now) {
   for (const d of world.dynamics) syncBody(d.mesh, d.body);
   if (eff) eff.forEach((e, i) => { effortS[i] = effortS[i] * 0.85 + Math.min(1.2, e) * 0.15; });
   const showEffort = $('effort').checked;
-  partMeshes.forEach((m, i) => {
-    const j = i === P.hips ? P.lThigh : i;
-    const e = showEffort ? Math.min(1, effortS[j]) : 0;
-    m.mat.color.copy(skin).lerp(new THREE.Color(0xff3b30), e * 0.85);
-  });
+  const partEffort = PARTS.map((_, i) => (showEffort ? Math.min(1, effortS[i === P.hips ? P.lThigh : i]) : 0));
+  partMeshes.forEach((m, i) => { m.mat.color.copy(skin).lerp(new THREE.Color(0xff3b30), partEffort[i] * 0.85); });
+  const showColliders = $('colliders').checked;
+  partMeshes.forEach((m) => { m.group.visible = showColliders; });
+  if (mannequin) {
+    mannequin.object.visible = !showColliders || $('both').checked;
+    mannequin.update(ctrl.state);
+    mannequin.setEffort(partEffort);
+  }
 
   const dbg = $('dbg').checked;
   for (const m of [comMarker, capMarker, footMarker, comLine]) m.visible = dbg;
