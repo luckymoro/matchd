@@ -6,7 +6,7 @@
 //  - Jump: crouch -> explosive extension -> flight -> absorbing landing.
 //  - Push recovery: if the capture point leaves the feet, take recovery steps.
 import * as THREE from 'three';
-import { P } from './ragdoll.js';
+import { P, ANKLE_H, LEG_LEN } from './ragdoll.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
 const G = 9.81;
@@ -83,7 +83,7 @@ export class Controller {
       this.com.addScaledVector(b.com, mi); this.comVel.addScaledVector(b.vel, mi); m += mi;
     });
     this.com.divideScalar(m); this.comVel.divideScalar(m);
-    const groundY = Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) - 0.09;
+    const groundY = Math.min(s[P.lFoot].pos.y, s[P.rFoot].pos.y) - ANKLE_H;
     const h = Math.max(0.3, this.com.y - groundY);
     const w0 = Math.sqrt(G / h);
     this.capture.copy(this.com).addScaledVector(this.comVel, 1 / w0);
@@ -171,7 +171,7 @@ export class Controller {
   }
 
   balanceErr(s) {
-    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.05);
+    const c = s[P.lFoot].pos.clone().add(s[P.rFoot].pos).multiplyScalar(0.5).addScaledVector(this.fwd, 0.06);
     const e = this.com.clone().sub(c);
     return { ef: e.dot(this.fwd), el: e.dot(this.left), vf: this.comVel.dot(this.fwd), vl: this.comVel.dot(this.left), center: c };
   }
@@ -237,7 +237,7 @@ export class Controller {
     const hip = s[Ls.thigh].pos;
     const comRel = this.com.clone().sub(hip);
     const df = comRel.dot(fwd) + placeF, dl = comRel.dot(left) + placeL;
-    const Lleg = 0.8;
+    const Lleg = LEG_LEN * 0.88;
     const thighPitch = -Math.asin(clamp(df / Lleg, -0.7, 0.7));
     const thighRoll = Math.asin(clamp(dl / Lleg, -0.35, 0.35));
     this.footTarget.copy(this.com).addScaledVector(fwd, placeF).addScaledVector(left, placeL);
@@ -310,7 +310,7 @@ export class Controller {
         const rel = this.com.clone().sub(s[L.thigh].pos);
         const df = rel.dot(fwd) + this.comVel.dot(fwd) * 0.12;
         const dl = this.comVel.dot(left) * 0.12; // under the hip sideways
-        const thighDes = this.orient(-Math.asin(clamp(df / 0.75, -0.6, 0.6)) - knee * 0.6, Math.asin(clamp(dl / 0.75, -0.3, 0.3)));
+        const thighDes = this.orient(-Math.asin(clamp(df / (LEG_LEN * 0.82), -0.6, 0.6)) - knee * 0.6, Math.asin(clamp(dl / (LEG_LEN * 0.82), -0.3, 0.3)));
         r.setRelTarget(L.thigh, this.rel(s[P.hips].rot, thighDes));
         r.setHinge(L.shin, knee);
         r.setRelTarget(L.foot, this.rel(s[L.shin].rot, this.orient(0)));
