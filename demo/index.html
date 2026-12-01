@@ -36,14 +36,16 @@
     <div style="margin-top:6px">Muscle strength <span id="strv">100%</span></div>
     <input id="strength" type="range" min="0" max="150" value="100" />
     <label><input id="dbg" type="checkbox" checked /> Balance markers (COM / capture point / next foot)</label><br />
-    <label><input id="effort" type="checkbox" checked /> Colour body by muscle effort</label>
+    <label><input id="effort" type="checkbox" checked /> Colour body by muscle effort</label><br />
+    <label><input id="colliders" type="checkbox" /> Show physics colliders</label>
+    <label><input id="both" type="checkbox" /> + mannequin</label>
   </div>
   <div id="muscles" class="panel"><b>Muscle effort</b> (torque / max)<div id="mlist"></div></div>
   <div id="help" class="panel">
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk (camera-relative) · <kbd>Shift</kbd> fast ·
     <kbd>Space</kbd> jump · <kbd>F</kbd> random shove · <kbd>Click</kbd> body part = push it ·
     <kbd>R</kbd> respawn · <kbd>L</kbd> go limp<br />
-    Drag = orbit camera · Wheel = zoom · No animation clips: every pose comes from torque-limited Jolt joint motors.
+    Drag = orbit camera · Wheel = zoom · No animation clips: the mannequin is posed every frame by 16 Jolt bodies driven by torque-limited joint motors.
   </div>
   <script type="module" src="/src/main.js"></script>
 </body>
