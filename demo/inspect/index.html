@@ -1,0 +1,33 @@
+<!doctype html><script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+const root = await new FBXLoader().loadAsync('/models/mannequin.fbx');
+root.updateMatrixWorld(true);
+const MAP = { Hips: 'hips', Spine: 'hips', Spine1: 'spine', Spine2: 'chest', LeftShoulder: 'chest', RightShoulder: 'chest', Neck: 'head', Head: 'head', HeadTop_End: 'head',
+  LeftArm: 'lUpperArm', LeftForeArm: 'lLowerArm', RightArm: 'rUpperArm', RightForeArm: 'rLowerArm',
+  LeftUpLeg: 'lThigh', LeftLeg: 'lShin', LeftFoot: 'lFoot', LeftToeBase: 'lFoot', LeftToe_End: 'lFoot',
+  RightUpLeg: 'rThigh', RightLeg: 'rShin', RightFoot: 'rFoot', RightToeBase: 'rFoot', RightToe_End: 'rFoot' };
+const partOf = (name) => { const n = name.replace('mixamorig', ''); if (MAP[n]) return MAP[n]; if (n.startsWith('LeftHand')) return 'lHand'; if (n.startsWith('RightHand')) return 'rHand'; return '?'; };
+const bonePos = {};
+root.traverse((o) => { if (o.isBone) bonePos[o.name.replace('mixamorig', '')] = new THREE.Vector3().setFromMatrixPosition(o.matrixWorld).toArray(); });
+const pts = {};
+root.traverse((o) => {
+  if (!o.isSkinnedMesh) return;
+  const pos = o.geometry.attributes.position, si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 3) {
+    let best = 0, bw = -1;
+    for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
+    const part = partOf(o.skeleton.bones[best].name);
+    v.fromBufferAttribute(pos, i); o.applyBoneTransform(i, v); v.applyMatrix4(o.matrixWorld);
+    (pts[part] ||= []).push([+v.x.toFixed(4), +v.y.toFixed(4), +v.z.toFixed(4)]);
+  }
+});
+const box = {};
+for (const [p, a] of Object.entries(pts)) {
+  const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+  for (const q of a) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], q[k]); mx[k] = Math.max(mx[k], q[k]); }
+  box[p] = { n: a.length, min: mn.map((x) => +x.toFixed(3)), max: mx.map((x) => +x.toFixed(3)) };
+}
+window.result = { bonePos, box, pts };
+</script>
